@@ -2,7 +2,7 @@
  * The request handling the three API clients share, a port of gkeepapi's
  * `API` base class.
  */
-import { Effect, Option, Predicate, Redacted, Schedule, Schema } from "effect"
+import { Effect, Option, Predicate, Redacted, Result, Schedule, Schema } from "effect"
 import { HttpClient, type HttpClientError, HttpClientRequest, type HttpClientResponse } from "effect/http"
 import { ApiError, type LoginError } from "../Errors.ts"
 import { KeepAuth } from "../KeepAuth.ts"
@@ -70,15 +70,28 @@ export const make: Effect.Effect<Api, never, KeepAuth | HttpClient.HttpClient> =
   // not the status of the response.
   const attempt = Effect.fnUntraced(function*(request: HttpClientRequest.HttpClientRequest) {
     const response = yield* sendRaw(request)
-    const body: unknown = yield* response.json
-    if (!Predicate.hasProperty(body, "error")) {
-      return body
+    const parsed = yield* Effect.result(response.json)
+    let code: number
+    let error: unknown
+    if (Result.isFailure(parsed)) {
+      // Not JSON. For an error status that is an error page, of an endpoint
+      // that no longer exists for example: report the status.
+      if (response.status < 400) {
+        return yield* Effect.fail(parsed.failure)
+      }
+      code = response.status
+      error = yield* Effect.catch(response.text, () => Effect.succeed(""))
+    } else {
+      const body: unknown = parsed.success
+      if (!Predicate.hasProperty(body, "error")) {
+        return body
+      }
+      error = body.error
+      code = Option.match(decodeErrorBody(body), {
+        onNone: () => response.status,
+        onSome: (decoded) => decoded.error.code
+      })
     }
-    const error = body.error
-    const code = Option.match(decodeErrorBody(body), {
-      onNone: () => response.status,
-      onSome: (decoded) => decoded.error.code
-    })
     if (code === TOO_MANY_REQUESTS) {
       return yield* new RateLimited({ error })
     }

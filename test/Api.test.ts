@@ -166,6 +166,48 @@ describe("KeepApi", () => {
     }).pipe(Effect.provide(layer))
   })
 
+  it.effect("reports an error page by its status", () => {
+    const { layer, requests } = setup(() =>
+      new Response("<html><title>Error 404 (Not Found)!!1</title></html>", {
+        status: 404,
+        headers: { "content-type": "text/html" }
+      })
+    )
+    return Effect.gen(function*() {
+      const api = yield* KeepApi
+      const error = yield* Effect.flip(api.changes())
+      assert.strictEqual(error._tag, "ApiError")
+      if (error._tag === "ApiError") {
+        assert.strictEqual(error.code, 404)
+        assert.include(String(error.error), "Not Found")
+      }
+      assert.strictEqual(requests.length, 1)
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("backs off for a rate limit that comes as an error page", () => {
+    const { layer, requests } = setup((_, index) =>
+      index === 0 ? new Response("Too many requests", { status: 429 }) : jsonResponse(emptyChanges)
+    )
+    return Effect.gen(function*() {
+      const api = yield* KeepApi
+      const fiber = yield* Effect.forkChild(api.changes())
+      yield* TestClock.adjust("2 seconds")
+      assert.strictEqual((yield* Fiber.join(fiber)).toVersion, "v1")
+      assert.strictEqual(requests.length, 2)
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("a successful response that is not JSON is a transport error", () => {
+    const { layer } = setup(() => new Response("not json", { status: 200 }))
+    return Effect.gen(function*() {
+      const api = yield* KeepApi
+      const error = yield* Effect.flip(api.changes())
+      assert.notStrictEqual(error._tag, "ApiError")
+      assert.notStrictEqual(error._tag, "ParseError")
+    }).pipe(Effect.provide(layer))
+  })
+
   it.effect("fails with a ParseError when the response is not a sync response", () => {
     const { layer } = setup(() => jsonResponse({ unexpected: true }))
     return Effect.gen(function*() {
