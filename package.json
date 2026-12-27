@@ -19,7 +19,8 @@
     "./*": {
       "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
-    }
+    },
+    "./internal/*": null
   },
   "files": [
     "dist",
@@ -31,17 +32,12 @@
     "build": "tsc -p tsconfig.build.json",
     "check": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "example": "node examples/resume.ts"
+    "example": "node examples/resume.ts",
+    "example:master-token": "node examples/master-token.ts"
   },
   "packageManager": "pnpm@10.18.0",
   "peerDependencies": {
-    "@effect/platform-node": "^4.2.2",
     "effect": "^4.2.2"
-  },
-  "peerDependenciesMeta": {
-    "@effect/platform-node": {
-      "optional": true
-    }
   },
   "devDependencies": {
     "@effect/platform-node": "4.2.2",
