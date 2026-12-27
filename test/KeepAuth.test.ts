@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Config, Effect, Layer, Redacted } from "effect"
 import { GpsOAuth, type OAuthOptions } from "../src/GpsOAuth.ts"
-import { KeepAuth, OAUTH_SCOPES } from "../src/KeepAuth.ts"
+import { defaultDeviceId, KeepAuth, OAUTH_SCOPES } from "../src/KeepAuth.ts"
 import { mockHttp, textResponse } from "./utils.ts"
 
 const options = { email: "user@example.com", masterToken: Redacted.make("aas_et/master") }
@@ -118,6 +118,34 @@ describe("KeepAuth", () => {
       Effect.provide(KeepAuth.layerConfig(config).pipe(Layer.provide(http.layer))),
       Effect.provideService(ConfigProvider.ConfigProvider, provider)
     )
+  })
+})
+
+describe("KeepAuth.exchangeToken", () => {
+  const exchange = { email: "user@example.com", oauthToken: Redacted.make("oauth2_4/browser") }
+
+  it.effect("exchanges a browser login token for a master token", () => {
+    const http = mockHttp(() => textResponse("Token=aas_et/master\nEmail=user@example.com\n"))
+    return Effect.gen(function*() {
+      const masterToken = yield* KeepAuth.exchangeToken(exchange)
+      assert.strictEqual(Redacted.value(masterToken), "aas_et/master")
+
+      const form = http.requests[0]!.form
+      assert.strictEqual(form["Token"], "oauth2_4/browser")
+      assert.strictEqual(form["ACCESS_TOKEN"], "1")
+      assert.strictEqual(form["service"], "ac2dm")
+      // The same device the session will present later.
+      assert.strictEqual(form["androidId"], yield* defaultDeviceId("user@example.com"))
+    }).pipe(Effect.provide(GpsOAuth.layer), Effect.provide(http.layer))
+  })
+
+  it.effect("fails with the error Google reports", () => {
+    const http = mockHttp(() => textResponse("Error=BadAuthentication\n", 403))
+    return Effect.gen(function*() {
+      const error = yield* Effect.flip(KeepAuth.exchangeToken(exchange))
+      assert.strictEqual(error._tag, "LoginError")
+      assert.strictEqual(error.message, "BadAuthentication")
+    }).pipe(Effect.provide(GpsOAuth.layer), Effect.provide(http.layer))
   })
 })
 

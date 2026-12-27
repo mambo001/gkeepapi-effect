@@ -47,8 +47,21 @@ export interface LoginOptions {
   readonly scopes?: string | undefined
 }
 
-/** A stable 16 hex digit id, the shape of an Android device id. */
-const defaultDeviceId = Effect.fnUntraced(function*(email: string) {
+/** Options for {@link KeepAuth.exchangeToken}. */
+export interface ExchangeOptions {
+  /** The account email. */
+  readonly email: string
+  /** The `oauth_token` cookie of a browser login at accounts.google.com/EmbeddedSetup. */
+  readonly oauthToken: Redacted.Redacted<string>
+  /** An Android device id. Defaults to the same one the layers use for this email. */
+  readonly deviceId?: string | undefined
+}
+
+/**
+ * A stable 16 hex digit id, the shape of an Android device id. It is derived
+ * from the email, so an account presents the same device on every run.
+ */
+export const defaultDeviceId = Effect.fnUntraced(function*(email: string) {
   const crypto = yield* WebCrypto.WebCrypto
   const digest = yield* Effect.promise(() => crypto.subtle.digest("SHA-256", new TextEncoder().encode(email)))
   return Hex.encode(new Uint8Array(digest)).slice(0, 16)
@@ -141,6 +154,28 @@ export class KeepAuth extends Context.Service<KeepAuth, {
       deviceId,
       scopes: options.scopes
     })
+  })
+
+  /**
+   * Exchanges the token of a browser login for a master token. This is the
+   * way to get a master token for an account: it is done once, and the master
+   * token is stored and used from then on.
+   */
+  static readonly exchangeToken = Effect.fn("KeepAuth.exchangeToken")(function*(options: ExchangeOptions) {
+    const gpsoauth = yield* GpsOAuth
+    const response = yield* gpsoauth.exchangeToken({
+      email: options.email,
+      token: options.oauthToken,
+      androidId: options.deviceId ?? (yield* defaultDeviceId(options.email))
+    })
+
+    if (response["Token"] === undefined) {
+      return yield* new LoginError({
+        message: response["Error"] ?? "No master token was returned",
+        ...(response["ErrorDetail"] === undefined ? {} : { detail: response["ErrorDetail"] })
+      })
+    }
+    return Redacted.make(response["Token"])
   })
 
   /** Like {@link KeepAuth.layer}, but with the `GpsOAuth` service left to provide. */
