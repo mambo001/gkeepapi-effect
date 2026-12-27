@@ -6,9 +6,16 @@
   "license": "MIT",
   "keywords": [
     "google-keep",
+    "google-keep-api",
     "keep",
     "gkeepapi",
-    "effect"
+    "gkeep",
+    "notes",
+    "unofficial",
+    "typescript",
+    "node",
+    "effect",
+    "effect-ts"
   ],
   "exports": {
     "./package.json": "./package.json",
