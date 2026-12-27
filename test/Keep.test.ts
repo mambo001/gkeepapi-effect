@@ -1,7 +1,10 @@
 import { assert, describe, it } from "@effect/vitest"
-import { DateTime, Effect, Layer, Option } from "effect"
+import { DateTime, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { TestClock } from "effect/testing"
+import { ApiError } from "../src/Errors.ts"
 import { Keep } from "../src/Keep.ts"
+import { type ChangesOptions, KeepApi } from "../src/KeepApi.ts"
+import { MediaApi } from "../src/MediaApi.ts"
 import * as Node from "../src/Node.ts"
 import keep00 from "./fixtures/keep-00.json" with { type: "json" }
 import pythonDump from "./fixtures/keep-00.python-dump.json" with { type: "json" }
@@ -264,8 +267,11 @@ describe("Keep sync", () => {
     )
     return Effect.gen(function*() {
       const keep = yield* Keep
+      const note = yield* keep.createNote("Title")
       assert.strictEqual((yield* Effect.flip(keep.sync()))._tag, "ResyncRequiredError")
       assert.strictEqual((yield* Effect.flip(keep.sync()))._tag, "UpgradeRecommendedError")
+      // The changes were sent, but there is no telling whether they were taken.
+      assert.isTrue(note.dirty)
     }).pipe(Effect.provide(layer))
   })
 
@@ -332,6 +338,336 @@ describe("Keep sync", () => {
       assert.strictEqual(Option.getOrThrow(yield* keep.getLabel("a")), one)
       assert.isTrue(Option.isNone(yield* keep.getLabel("b")))
     }).pipe(Effect.provide(layer))
+  })
+})
+
+/**
+ * A `Keep` on top of a fake sync endpoint, for tests that need a request to
+ * take time or to fail in a particular way.
+ */
+const setupApi = (handler: (options: ChangesOptions, index: number) => Effect.Effect<any, ApiError>) => {
+  const requests: Array<any> = []
+  const layer = Keep.layerNoDeps.pipe(
+    Layer.provide([
+      Layer.succeed(
+        KeepApi,
+        KeepApi.of({
+          changes: (options = {}) =>
+            Effect.suspend(() => {
+              requests.push(JSON.parse(JSON.stringify(options)))
+              return handler(options, requests.length - 1)
+            })
+        })
+      ),
+      Layer.succeed(MediaApi, MediaApi.of({ get: () => Effect.succeed("") }))
+    ])
+  )
+  return { requests, layer }
+}
+
+const rawNode = (id: string, type: string, parentId: string, extra: object = {}) => ({
+  kind: "notes#node",
+  id,
+  serverId: `S-${id}`,
+  parentId,
+  type,
+  sortValue: "5",
+  timestamps: { created: "2020-02-27T04:14:18.261Z", updated: "2020-02-27T04:14:18.261Z" },
+  nodeSettings: { newListItemPlacement: "BOTTOM", checkedListItemsPolicy: "GRAVEYARD", graveyardState: "EXPANDED" },
+  annotationsGroup: {},
+  ...extra
+})
+
+const rawLabel = (mainId: string, name: string) => ({
+  mainId,
+  name,
+  timestamps: { created: "2018-08-15T00:20:40.018Z", updated: "2018-08-19T19:17:51.492Z" },
+  lastMerged: "1970-01-01T00:00:00.000Z"
+})
+
+/**
+ * A sync endpoint whose second request starts, then waits to be released. It
+ * answers as the server does, by echoing the nodes with a new version.
+ */
+const gatedApi = (first: object, answer?: (options: ChangesOptions) => Effect.Effect<any, ApiError>) =>
+  Effect.gen(function*() {
+    const started = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const api = setupApi((options, index) => {
+      if (index === 0) {
+        return Effect.succeed(first)
+      }
+      if (index > 1) {
+        return Effect.succeed(changes(`v${index + 1}`))
+      }
+      const echo = changes("v2", (options.nodes ?? []).map((raw: any) => ({ ...raw, baseVersion: "2" })))
+      return Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Deferred.await(release)),
+        Effect.andThen(answer === undefined ? Effect.succeed(echo) : answer(options))
+      )
+    })
+    return { ...api, started, release }
+  })
+
+// In Python a sync blocks the thread, so nothing else happens during one.
+// Here another fiber can change notes while the request is in flight.
+describe("Keep sync, concurrently", () => {
+  it.effect("keeps a change made while its node was being sent", () =>
+    Effect.gen(function*() {
+      const api = yield* gatedApi(changes("v1", [rawNode("n", "NOTE", "root", { title: "old", baseVersion: "1" })]))
+      yield* Effect.gen(function*() {
+        const keep = yield* Keep
+        yield* keep.sync()
+        const note = Option.getOrThrow(yield* keep.get("n"))
+
+        note.title = "A"
+        const fiber = yield* Effect.forkChild(keep.sync())
+        yield* Deferred.await(api.started)
+        note.title = "B"
+        yield* Deferred.succeed(api.release, undefined)
+        yield* Fiber.join(fiber)
+
+        // The server answered with "A". The newer "B" stays, to be sent next.
+        assert.strictEqual(api.requests[1].nodes[0].title, "A")
+        assert.strictEqual(note.title, "B")
+        assert.isTrue(note.dirty)
+
+        yield* keep.sync()
+        assert.strictEqual(api.requests[2].nodes.length, 1)
+        assert.strictEqual(api.requests[2].nodes[0].title, "B")
+        // It builds on the version the server gave to "A".
+        assert.strictEqual(api.requests[2].nodes[0].baseVersion, "2")
+        assert.isFalse(note.dirty)
+      }).pipe(Effect.provide(api.layer))
+    }))
+
+  it.effect("takes the server id of a new note that changed while it was being sent", () =>
+    Effect.gen(function*() {
+      const api = yield* gatedApi(changes("v1"), (options) =>
+        Effect.succeed(
+          changes("v2", (options.nodes ?? []).map((raw: any) => ({ ...raw, serverId: `S-${raw.id}`, baseVersion: "2" })))
+        ))
+      yield* Effect.gen(function*() {
+        const keep = yield* Keep
+        yield* keep.sync()
+
+        const note = yield* keep.createNote("Title", "Text")
+        const fiber = yield* Effect.forkChild(keep.sync())
+        yield* Deferred.await(api.started)
+        note.text = "Newer text"
+        yield* Deferred.succeed(api.release, undefined)
+        yield* Fiber.join(fiber)
+
+        assert.strictEqual(note.text, "Newer text")
+        assert.strictEqual(note.serverId, `S-${note.id}`)
+        assert.strictEqual(Option.getOrThrow(yield* keep.get(`S-${note.id}`)), note)
+
+        yield* keep.sync()
+        const sent = api.requests[2].nodes
+        assert.deepStrictEqual(sent.map((raw: any) => raw.type), ["NOTE", "LIST_ITEM"])
+        assert.strictEqual(sent[0].serverId, `S-${note.id}`)
+        assert.strictEqual(sent[1].text, "Newer text")
+        assert.strictEqual(sent[1].baseVersion, "2")
+      }).pipe(Effect.provide(api.layer))
+    }))
+
+  it.effect("does not take the version of a remote change it did not load", () =>
+    Effect.gen(function*() {
+      const first = changes("v1", [rawNode("n", "NOTE", "root", { title: "old", baseVersion: "1" })])
+      const api = yield* gatedApi(first, () =>
+        Effect.succeed(changes("v2", [rawNode("n", "NOTE", "root", { title: "remote", baseVersion: "7" })])))
+      yield* Effect.gen(function*() {
+        const keep = yield* Keep
+        yield* keep.sync()
+        const note = Option.getOrThrow(yield* keep.get("n"))
+
+        // Nothing to send this time. The note changes on both sides meanwhile.
+        const fiber = yield* Effect.forkChild(keep.sync())
+        yield* Deferred.await(api.started)
+        note.title = "local"
+        yield* Deferred.succeed(api.release, undefined)
+        yield* Fiber.join(fiber)
+
+        // The local change is based on version 1, and says so, which leaves
+        // it to the server to reconcile the two.
+        assert.strictEqual(note.title, "local")
+        yield* keep.sync()
+        assert.strictEqual(api.requests[2].nodes[0].title, "local")
+        assert.strictEqual(api.requests[2].nodes[0].baseVersion, "1")
+      }).pipe(Effect.provide(api.layer))
+    }))
+
+  it.effect("keeps labels created or renamed while a sync is in flight", () =>
+    Effect.gen(function*() {
+      const labels = [rawLabel("a", "one"), rawLabel("b", "two")]
+      const api = yield* gatedApi(
+        changes("v1", [], { userInfo: { labels } }),
+        () => Effect.succeed(changes("v2", [], { userInfo: { labels } }))
+      )
+      yield* Effect.gen(function*() {
+        const keep = yield* Keep
+        yield* keep.sync()
+        const one = Option.getOrThrow(yield* keep.getLabel("a"))
+
+        const fiber = yield* Effect.forkChild(keep.sync())
+        yield* Deferred.await(api.started)
+        one.name = "uno"
+        const fresh = yield* keep.createLabel("fresh")
+        yield* Deferred.succeed(api.release, undefined)
+        yield* Fiber.join(fiber)
+
+        assert.deepStrictEqual((yield* keep.labels).map((label) => label.name), ["uno", "two", "fresh"])
+        assert.strictEqual(Option.getOrThrow(yield* keep.getLabel(fresh.id)), fresh)
+
+        yield* keep.sync()
+        assert.deepStrictEqual(api.requests[2].labels.map((raw: any) => raw.name), ["uno", "two", "fresh"])
+      }).pipe(Effect.provide(api.layer))
+    }))
+
+  it.effect("a dump waits for the sync, so it never calls an unsent change synced", () =>
+    Effect.gen(function*() {
+      const api = yield* gatedApi(
+        changes("v1", [rawNode("n", "NOTE", "root", { title: "old" })]),
+        () => Effect.fail(new ApiError({ code: 503, error: {} }))
+      )
+      yield* Effect.gen(function*() {
+        const keep = yield* Keep
+        yield* keep.sync()
+        Option.getOrThrow(yield* keep.get("n")).title = "A"
+
+        const syncing = yield* Effect.forkChild(Effect.exit(keep.sync()))
+        yield* Deferred.await(api.started)
+        const dumping = yield* Effect.forkChild(keep.dump)
+        yield* Effect.yieldNow
+        assert.isUndefined(dumping.pollUnsafe())
+
+        yield* Deferred.succeed(api.release, undefined)
+        assert.isTrue(Exit.isFailure(yield* Fiber.join(syncing)))
+        const state: any = yield* Fiber.join(dumping)
+        assert.strictEqual(state.nodes[0].title, "A")
+        assert.isTrue(state.nodes[0]._dirty)
+      }).pipe(Effect.provide(api.layer))
+    }))
+
+  it.effect("an interrupted request leaves the changes to be sent again", () =>
+    Effect.gen(function*() {
+      const api = yield* gatedApi(changes("v1", [rawNode("n", "NOTE", "root", { title: "old" })]))
+      yield* Effect.gen(function*() {
+        const keep = yield* Keep
+        yield* keep.sync()
+        const note = Option.getOrThrow(yield* keep.get("n"))
+        note.title = "A"
+
+        const fiber = yield* Effect.forkChild(keep.sync())
+        yield* Deferred.await(api.started)
+        yield* Fiber.interrupt(fiber)
+
+        assert.isTrue(note.dirty)
+        yield* keep.sync()
+        assert.strictEqual(api.requests[2].nodes[0].title, "A")
+      }).pipe(Effect.provide(api.layer))
+    }))
+
+  // Without this, an interruption between loading the nodes and attaching
+  // them to the tree leaves notes that no later sync brings back.
+  it.effect("an interruption does not leave a response half applied", () =>
+    Effect.gen(function*() {
+      const count = 400
+      const nodes = Array.from({ length: count }, (_, index) => rawNode(`n${index}`, "NOTE", "root"))
+      let interrupted = 0
+      for (let yields = 1; yields <= 40; yields++) {
+        const api = setupApi((_, index) => Effect.succeed(changes(`v${index}`, nodes)))
+        yield* Effect.gen(function*() {
+          const keep = yield* Keep
+          const fiber = yield* Effect.forkChild(keep.sync())
+          for (let i = 0; i < yields; i++) {
+            yield* Effect.yieldNow
+          }
+          yield* Fiber.interrupt(fiber)
+          if (Exit.isFailure(yield* Fiber.await(fiber))) {
+            interrupted++
+          }
+          yield* keep.sync()
+          assert.strictEqual((yield* keep.all).length, count, `interrupted after ${yields} yields`)
+        }).pipe(Effect.provide(api.layer))
+      }
+      assert.isAbove(interrupted, 0)
+    }))
+})
+
+describe("Keep sync, out of order", () => {
+  it.effect("attaches a node whose parent arrives later", () => {
+    const api = setupApi((_, index) =>
+      Effect.succeed(
+        index === 0
+          ? changes("v1", [rawNode("i", "LIST_ITEM", "n", { text: "body" })], { truncated: true })
+          : changes(`v${index + 1}`, index === 1 ? [rawNode("n", "NOTE", "root")] : [])
+      )
+    )
+    return Effect.gen(function*() {
+      const keep = yield* Keep
+      yield* keep.sync()
+      const note = Option.getOrThrow(yield* keep.get("n")) as Node.Note
+      assert.strictEqual(note.text, "body")
+      assert.strictEqual((yield* keep.dump).nodes.length, 2)
+
+      // The text is changed in the item that was there, not in a second one.
+      note.text = "new"
+      yield* keep.sync()
+      assert.deepStrictEqual(
+        api.requests[2].nodes.map((raw: any) => [raw.type, raw.id, raw.text]),
+        [["LIST_ITEM", "i", "new"], ["NOTE", "n", ""]]
+      )
+    }).pipe(Effect.provide(api.layer))
+  })
+
+  it.effect("forgets a waiting node that is deleted", () => {
+    const api = setupApi((_, index) =>
+      Effect.succeed(
+        [
+          changes("v1", [rawNode("i", "LIST_ITEM", "n", { text: "body" })]),
+          changes("v2", [{ kind: "notes#node", id: "i" }]),
+          changes("v3", [rawNode("n", "NOTE", "root")])
+        ][index] ?? changes("v4")
+      )
+    )
+    return Effect.gen(function*() {
+      const keep = yield* Keep
+      yield* keep.sync()
+      yield* keep.sync()
+      yield* keep.sync()
+      assert.strictEqual(Option.getOrThrow(yield* keep.get("n")).children.length, 0)
+    }).pipe(Effect.provide(api.layer))
+  })
+
+  it.effect("repairs the indentation a failed load left undone", () => {
+    const list = rawNode("l", "LIST", "root")
+    const parent = rawNode("p", "LIST_ITEM", "l")
+    const child = rawNode("c", "LIST_ITEM", "l")
+    const indented = { ...child, superListItemId: "p" }
+    const api = setupApi((_, index) =>
+      Effect.succeed(
+        [
+          changes("v1", [list, parent, child]),
+          // The item is loaded, then the load fails on the node after it.
+          changes("v2", [indented, rawNode("x", "NOTE", "root", { color: "NO SUCH COLOR" })]),
+          changes("v2", [indented])
+        ][index] ?? changes("v3")
+      )
+    )
+    return Effect.gen(function*() {
+      const keep = yield* Keep
+      yield* keep.sync()
+      assert.strictEqual((yield* Effect.flip(keep.sync()))._tag, "ParseError")
+      yield* keep.sync()
+
+      const node = Option.getOrThrow(yield* keep.get("l")) as Node.List
+      const [p, c] = [node.get("p") as Node.ListItem, node.get("c") as Node.ListItem]
+      assert.isTrue(c.indented)
+      assert.strictEqual(c.parentItem, p)
+      assert.deepStrictEqual(p.subitems, [c])
+      assert.isFalse(node.dirty)
+    }).pipe(Effect.provide(api.layer))
   })
 })
 

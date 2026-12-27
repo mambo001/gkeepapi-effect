@@ -95,11 +95,17 @@ export class Keep extends Context.Service<Keep, {
    * labels are detected and sent up, and remote changes are applied.
    *
    * If sending fails, the changes stay marked for the next sync.
+   *
+   * Only one sync runs at a time. Notes may be changed while one is running:
+   * a note changed after its previous state was sent keeps the newer state,
+   * which the next sync sends.
    */
   sync(options?: SyncOptions): Effect.Effect<void, SyncFailure>
   /**
    * Serialize the notes and labels, unsynced changes included. Pass the
    * result to `restore` in a later session to avoid a full sync.
+   *
+   * Waits for a running sync to finish.
    */
   readonly dump: Effect.Effect<Wire.StateEncoded>
   /**
@@ -162,6 +168,8 @@ export class Keep extends Context.Service<Keep, {
       let labels = new Map<string, Label>()
       let nodes = new Map<string, Node>()
       let sidMap = new Map<string, string>()
+      // Nodes that arrived before the node they belong to.
+      let orphans: Array<Node> = []
       let root = new Root({ env: yield* currentEnv })
 
       const clear = (env: NodeEnv) => {
@@ -169,6 +177,7 @@ export class Keep extends Context.Service<Keep, {
         labels = new Map()
         nodes = new Map()
         sidMap = new Map()
+        orphans = []
         root = new Root({ env })
         nodes.set(Root.ID, root)
       }
@@ -214,18 +223,29 @@ export class Keep extends Context.Service<Keep, {
           let label = labels.get(mainId)
           if (label === undefined) {
             label = new Label({ env })
+            yield* label.load(rawLabel)
             yield* Effect.logDebug(`Created label: ${mainId}`)
+          } else if (label.dirty) {
+            // Changed while the request was in flight: see `hydrateNodes`.
+            yield* Effect.logDebug(`Kept the local changes to label: ${mainId}`)
           } else {
-            labels.delete(mainId)
+            yield* label.load(rawLabel)
             yield* Effect.logDebug(`Updated label: ${mainId}`)
           }
-          yield* label.load(rawLabel)
           updated.set(mainId, label)
         }
 
-        // All remaining labels are deleted.
-        for (const labelId of labels.keys()) {
-          yield* Effect.logDebug(`Deleted label: ${labelId}`)
+        // All remaining labels are deleted, apart from those the server does
+        // not know yet because they were created while the request was in flight.
+        for (const [labelId, label] of labels) {
+          if (updated.has(labelId)) {
+            continue
+          }
+          if (label.dirty) {
+            updated.set(labelId, label)
+          } else {
+            yield* Effect.logDebug(`Deleted label: ${labelId}`)
+          }
         }
         labels = updated
       })
@@ -233,6 +253,7 @@ export class Keep extends Context.Service<Keep, {
       const hydrateNodes = Effect.fnUntraced(function*(
         raw: ReadonlyArray<unknown>,
         env: NodeEnv,
+        sent: ReadonlySet<string>,
         createdNodes: Array<Node>,
         deletedNodes: Array<Node>,
         listItemNodes: Array<ListItem>
@@ -250,6 +271,19 @@ export class Keep extends Context.Service<Keep, {
             if (isDeletion) {
               // Without a parentId, this node has been deleted.
               deletedNodes.push(node)
+            } else if (node.dirty) {
+              // Every change was sent with the request and marked clean, so a
+              // node that is dirty now was changed while the request was in
+              // flight. Loading the response would undo that change and mark
+              // the node clean, and the change would be lost. Keep the node
+              // as it is, to be sent by the next sync. If this is the answer
+              // to a version of the node that was sent, the next one builds
+              // on it: take over its version.
+              node.acknowledge(header, sent.has(node.id))
+              if (node.serverId !== undefined) {
+                sidMap.set(node.serverId, node.id)
+              }
+              yield* Effect.logDebug(`Kept the local changes to node: ${header.id}`)
             } else {
               // Otherwise this is an update. Load it into the existing node.
               yield* node.load(rawNode)
@@ -283,7 +317,11 @@ export class Keep extends Context.Service<Keep, {
         }
       })
 
-      const parseNodes = Effect.fnUntraced(function*(raw: ReadonlyArray<unknown>, env: NodeEnv) {
+      const parseNodes = Effect.fnUntraced(function*(
+        raw: ReadonlyArray<unknown>,
+        env: NodeEnv,
+        sent: ReadonlySet<string> = new Set()
+      ) {
         const createdNodes: Array<Node> = []
         const deletedNodes: Array<Node> = []
         const listItemNodes: Array<ListItem> = []
@@ -292,7 +330,7 @@ export class Keep extends Context.Service<Keep, {
         // once all of them are loaded, so if one fails to load, the new ones
         // before it are forgotten again. Otherwise the next sync would take
         // them for known nodes, and never attach them.
-        yield* hydrateNodes(raw, env, createdNodes, deletedNodes, listItemNodes).pipe(
+        yield* hydrateNodes(raw, env, sent, createdNodes, deletedNodes, listItemNodes).pipe(
           Effect.onError(() =>
             Effect.sync(() => {
               for (const node of createdNodes) {
@@ -306,29 +344,32 @@ export class Keep extends Context.Service<Keep, {
         )
 
         // Attach each list item to its parent item. Indented items point to
-        // the item they are indented under.
+        // the item they are indented under. This goes by the item a node is
+        // actually attached to, not by the id it last named, so that it also
+        // repairs what an earlier, failed load left undone.
         for (const node of listItemNodes) {
-          const prev = node.prevSuperListItemId
-          const curr = node.superListItemId
-          if (prev === curr) {
+          const curr = node.superListItemId === undefined ? undefined : nodes.get(node.superListItemId)
+          const currNode = curr instanceof ListItem ? curr : undefined
+          const prevNode = node.parentItem
+          if (prevNode === currNode) {
             continue
           }
 
           // Apply proper indentation.
-          const prevNode = prev === undefined ? undefined : nodes.get(prev)
-          if (prevNode instanceof ListItem) {
-            prevNode.dedent(node, false)
-          }
-          const currNode = curr === undefined ? undefined : nodes.get(curr)
-          if (currNode instanceof ListItem) {
-            currNode.indent(node, false)
-          }
+          prevNode?.dedent(node, false)
+          currNode?.indent(node, false)
         }
 
-        // Attach created nodes to the tree.
-        for (const node of createdNodes) {
+        // Attach created nodes to the tree, and with them the nodes that were
+        // waiting for one of them.
+        const unattached = [...orphans, ...createdNodes]
+        orphans = []
+        for (const node of unattached) {
           const parentNode = node.parentId === undefined ? undefined : nodes.get(node.parentId)
           if (parentNode === undefined) {
+            // gkeepapi crashes here. Keep the node for when its parent arrives,
+            // which may be with the next part of a long response.
+            orphans.push(node)
             yield* Effect.logWarning(`Node ${node.id} has an unknown parent: ${node.parentId}`)
           } else {
             parentNode.append(node, false)
@@ -345,6 +386,9 @@ export class Keep extends Context.Service<Keep, {
             sidMap.delete(node.serverId)
           }
           yield* Effect.logDebug(`Deleted node: ${node.id}`)
+        }
+        if (deletedNodes.length > 0) {
+          orphans = orphans.filter((node) => !deletedNodes.includes(node))
         }
 
         // Hydrate label references in notes.
@@ -382,6 +426,8 @@ export class Keep extends Context.Service<Keep, {
             nodes: dirtyNodes.map((node) => node.save()),
             labels: dirtyLabels.length > 0 ? Array.from(labels.values(), (label) => label.save()) : undefined
           }).pipe(
+            Effect.filterOrFail((changes) => changes.forceFullResync !== true, () => new ResyncRequiredError()),
+            Effect.filterOrFail((changes) => changes.upgradeRecommended !== true, () => new UpgradeRecommendedError()),
             Effect.onError(() =>
               Effect.sync(() => {
                 for (const element of [...dirtyNodes, ...dirtyLabels]) {
@@ -391,25 +437,23 @@ export class Keep extends Context.Service<Keep, {
             )
           )
 
-          if (changes.forceFullResync === true) {
-            return yield* new ResyncRequiredError()
-          }
+          // Apply the response in one go. An interruption half way, by a
+          // timeout for example, would leave nodes that are known but not
+          // attached to the tree, and the next sync would not repair that.
+          const sent = new Set(dirtyNodes.map((node) => node.id))
+          yield* Effect.uninterruptible(Effect.gen(function*() {
+            // Hydrate labels.
+            if (changes.userInfo !== undefined) {
+              yield* parseUserInfo(changes.userInfo, env)
+            }
 
-          if (changes.upgradeRecommended === true) {
-            return yield* new UpgradeRecommendedError()
-          }
+            // Hydrate notes and any children.
+            if (changes.nodes !== undefined) {
+              yield* parseNodes(changes.nodes, env, sent)
+            }
 
-          // Hydrate labels.
-          if (changes.userInfo !== undefined) {
-            yield* parseUserInfo(changes.userInfo, env)
-          }
-
-          // Hydrate notes and any children.
-          if (changes.nodes !== undefined) {
-            yield* parseNodes(changes.nodes, env)
-          }
-
-          keepVersion = changes.toVersion
+            keepVersion = changes.toVersion
+          }))
           yield* Effect.logDebug(`Finishing sync: ${keepVersion}`)
 
           // Check if there are more changes to retrieve.
@@ -429,7 +473,10 @@ export class Keep extends Context.Service<Keep, {
           yield* syncNotes(env)
         }, lock.withPermit),
 
-        dump: Effect.sync(() => {
+        // A node that is being sent is marked clean before the server has it.
+        // A dump taken then would not carry that change as unsynced, so it
+        // waits for a running sync.
+        dump: lock.withPermit(Effect.sync(() => {
           // Find all nodes manually, as the Keep object isn't aware of new
           // list items until they've been synced to the server.
           const out: Array<Node> = []
@@ -441,7 +488,7 @@ export class Keep extends Context.Service<Keep, {
             labels: Array.from(labels.values(), (label) => label.save(false)),
             nodes: out.map((node) => node.save(false))
           }
-        }),
+        })),
 
         restore: Effect.fn("Keep.restore")(function*(state) {
           const decoded = yield* Effect.mapError(
@@ -454,8 +501,11 @@ export class Keep extends Context.Service<Keep, {
           yield* Effect.gen(function*() {
             yield* parseUserInfo({ labels: decoded.labels }, env)
             yield* parseNodes(decoded.nodes, env)
-          }).pipe(Effect.onError(() => Effect.sync(() => clear(env))))
-          keepVersion = decoded.keep_version ?? undefined
+            keepVersion = decoded.keep_version ?? undefined
+          }).pipe(
+            Effect.onError(() => Effect.sync(() => clear(env))),
+            Effect.uninterruptible
+          )
         }, lock.withPermit),
 
         get: (nodeId) =>

@@ -379,7 +379,9 @@ export const BlobHeader = Schema.Struct({
 export const NodeHeader = Schema.Struct({
   id: Schema.String,
   parentId: optional(Schema.NullOr(Schema.String)),
-  type: optional(Schema.Unknown)
+  type: optional(Schema.Unknown),
+  serverId: optional(Schema.Unknown),
+  baseVersion: optional(Schema.Unknown)
 })
 export type NodeHeader = typeof NodeHeader.Type
 

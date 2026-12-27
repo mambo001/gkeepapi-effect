@@ -1069,6 +1069,23 @@ export class Node extends TimestampedElement {
     this.annotations.assign(raw.annotationsGroup)
   }
 
+  /**
+   * Takes over what the server assigned to the node, without its content. For
+   * a node that changed locally while a sync was in flight: see `Keep.sync`.
+   *
+   * @param sent Whether `raw` answers a version of this node that was sent, in
+   * which case it carries the version the local changes now build on.
+   * @internal
+   */
+  acknowledge(raw: Wire.NodeHeader, sent: boolean): void {
+    if (Predicate.isString(raw.serverId)) {
+      this.serverId = raw.serverId
+    }
+    if (sent && (Predicate.isString(raw.baseVersion) || Predicate.isNumber(raw.baseVersion))) {
+      this._version = raw.baseVersion
+    }
+  }
+
   save(clean = true): Wire.NodeEncoded {
     return {
       ...this.saveDirty(clean),
