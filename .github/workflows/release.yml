@@ -33,4 +33,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm test
+      # So that a tag for a version that was published by hand does not fail.
+      - name: Check whether this version is on npm already
+        id: npm
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if npm view "gkeepapi-effect@$version" version > /dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "gkeepapi-effect@$version is on npm already, nothing to publish"
+          fi
       - run: npm publish
+        if: steps.npm.outputs.published != 'true'
