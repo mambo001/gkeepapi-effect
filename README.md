@@ -1,0 +1,334 @@
+# gkeepapi-effect
+
+An unofficial client for the Google Keep API, written in TypeScript on top of
+[Effect](https://github.com/effect-ts/effect). It is a port of the Python library
+[gkeepapi](https://github.com/kiwiz/gkeepapi) (0.17.1), together with the parts of
+[gpsoauth](https://github.com/simon-weber/gpsoauth) it needs to authenticate.
+
+```ts
+import { Effect, Layer, Redacted } from "effect"
+import { FetchHttpClient } from "effect/http"
+import { Keep, Node } from "gkeepapi-effect"
+
+const program = Effect.gen(function*() {
+  const keep = yield* Keep.Keep
+  yield* keep.sync()
+
+  const note = yield* keep.createNote("Todo", "Eat breakfast")
+  note.pinned = true
+  note.color = Node.ColorValue.Red
+
+  yield* keep.sync()
+})
+
+const KeepLive = Keep.Keep.layerMasterToken({
+  email: "you@gmail.com",
+  masterToken: Redacted.make("aas_et/...")
+}).pipe(Layer.provide(FetchHttpClient.layer))
+
+Effect.runPromise(program.pipe(Effect.provide(KeepLive)))
+```
+
+> This is not an official Google API, and Google does not support it. It talks to
+> the endpoints the Keep Android app uses, which can change without notice. Keep
+> has an [official API](https://developers.google.com/workspace/keep/api/reference/rest)
+> for enterprise accounts.
+
+## Status
+
+The public API of gkeepapi is ported: the node model, sync, the state cache,
+labels, media links and the reminders client. The few exceptions are listed under
+[Coming from gkeepapi](#coming-from-gkeepapi). The test suite covers it against a
+mocked HTTP client, using gkeepapi's own fixtures, and checks that this library
+writes the same state as Python gkeepapi does for them.
+
+It has not been run against a real account yet. The one thing verified against
+Google's servers is that the auth request goes through and a rejected login comes
+back as a `LoginError`.
+
+## Install
+
+The package is not on npm. Add it from a checkout or from git, next to `effect`
+(4.2 or later):
+
+```sh
+pnpm add effect
+pnpm add /path/to/gkeepapi-effect   # after running `pnpm build` in it
+```
+
+Nothing in it is specific to Node: it needs an Effect `HttpClient` and WebCrypto,
+so Bun and Deno should work as well. Only Node (24) is tested.
+
+## Authenticating
+
+Google accounts are authenticated with a master token: a long-lived token for the
+account, which starts with `aas_et/`. Getting one is done once per account.
+
+1. Open <https://accounts.google.com/EmbeddedSetup> in a browser and log in.
+2. Click "I agree". The page may then load forever, which is fine.
+3. In the developer tools, copy the value of the `oauth_token` cookie. It starts
+   with `oauth2_4/`.
+4. Exchange it right away, as it is short-lived and works once:
+
+```sh
+GKEEP_EMAIL=you@gmail.com GKEEP_OAUTH_TOKEN=oauth2_4/... pnpm example:master-token
+```
+
+or in code:
+
+```ts
+const masterToken = yield* KeepAuth.KeepAuth.exchangeToken({
+  email: "you@gmail.com",
+  oauthToken: Redacted.make("oauth2_4/...")
+})
+```
+
+The master token gives full access to the Google account and does not expire.
+Treat it as you would the password: keep it out of source files and out of git.
+It is a `Redacted` value throughout, so it does not show up in logs.
+
+There are three ways to build the `Keep` layer:
+
+```ts
+// From values you already have.
+Keep.Keep.layerMasterToken({ email, masterToken })
+
+// From configuration, here environment variables.
+Keep.Keep.layerConfig(Config.all({
+  email: Config.String("GKEEP_EMAIL"),
+  masterToken: Config.Redacted("GKEEP_MASTER_TOKEN")
+}))
+
+// From a session you built yourself.
+Keep.Keep.layer.pipe(Layer.provide(KeepAuth.KeepAuth.layer({ email, masterToken })))
+```
+
+Building the layer requests an OAuth token, so a master token that Google does
+not accept fails there, with a `LoginError`. Logging in with a password
+(`KeepAuth.KeepAuth.layerLogin`) is ported too, but gkeepapi deprecated it and Google
+rejects it for most accounts.
+
+## Usage
+
+`Keep` holds a local copy of the notes. Reading and changing notes happens in
+memory, with plain properties and methods. Only talking to the server is an
+Effect: `sync` sends what changed and applies what changed remotely.
+
+### Notes and lists
+
+```ts
+const keep = yield* Keep.Keep
+yield* keep.sync()
+
+// Find notes. Every criterion given must match.
+const notes = yield* keep.find({ query: "milk", pinned: true })
+const reds = yield* keep.find({ colors: [Node.ColorValue.Red], archived: false })
+const lists = yield* keep.find({ func: (node) => node instanceof Node.List })
+
+// Get one by id, as an Option.
+const note = yield* keep.get("1a2b3c...")
+
+// Create.
+const todo = yield* keep.createNote("Title", "Text")
+const groceries = yield* keep.createList("Groceries", [["milk", false], ["eggs", true]])
+
+// Change.
+todo.title = "New title"
+todo.text = "New text"
+todo.color = Node.ColorValue.Blue
+todo.archived = true
+todo.trash()
+
+// Lists.
+const bread = groceries.add("bread", false, Node.NewListItemPlacementValue.Bottom)
+bread.checked = true
+groceries.items[0]?.indent(bread)
+for (const item of groceries.unchecked) {
+  console.log(item.text)
+}
+bread.delete()
+
+// Nothing reaches the server until this.
+yield* keep.sync()
+```
+
+### Labels
+
+```ts
+const work = yield* keep.createLabel("work")           // fails with LabelError if it exists
+const home = yield* keep.findOrCreateLabel("home")
+const found = yield* keep.findLabel(/^wo/i)            // Option<Label>
+
+todo.labels.add(work)
+todo.labels.remove(work)
+const labelled = yield* keep.find({ labels: [home] })
+
+work.name = "Work"
+yield* keep.deleteLabel(home.id)
+```
+
+### Media, collaborators, annotations
+
+```ts
+for (const image of note.images) {
+  const url = yield* keep.getMediaLink(image)          // short-lived
+}
+
+note.collaborators.add("friend@gmail.com")
+note.collaborators.all()
+
+note.annotations.links                                  // link previews
+note.annotations.category = Node.CategoryValue.Books
+```
+
+### Keeping the state between runs
+
+A first sync downloads every note. To avoid that on later runs, store the state
+and restore it: the next sync then only fetches what changed.
+
+```ts
+const state = yield* keep.dump                 // plain JSON
+yield* fs.writeFileString("state.json", JSON.stringify(state))
+
+// In a later run:
+yield* keep.restore(JSON.parse(yield* fs.readFileString("state.json")))
+yield* keep.sync()
+```
+
+The state has the same format gkeepapi writes, so a state file dumped by either
+library can be restored by the other. Changes that were not synced yet are part
+of the state.
+
+`examples/resume.ts` is a complete program that does this:
+
+```sh
+GKEEP_EMAIL=you@gmail.com GKEEP_MASTER_TOKEN=aas_et/... pnpm example
+```
+
+### Errors
+
+Failures are tagged errors in the error channel (`Errors` module):
+
+| Error | When |
+| --- | --- |
+| `LoginError` | Google did not accept the credentials. |
+| `BrowserLoginRequiredError` | A password login needs to be finished in a browser. |
+| `ApiError` | The server answered with an error. `code` is its HTTP-like code. |
+| `ResyncRequiredError` | The server wants a full resync: call `sync({ resync: true })`. |
+| `UpgradeRecommendedError` | The server no longer accepts this client version. |
+| `ParseError` | A response or state did not have the expected shape. |
+| `MergeError` | The server reported a merge conflict for a node. |
+| `InvalidError` | An operation was not valid, such as adding a non top level node. |
+| `LabelError` | A label with that name exists already. |
+
+Transport failures are Effect's own `HttpClientError`.
+
+Requests that are rate limited (429) are retried with an exponential backoff
+until they go through, as gkeepapi does. To bound that, put a timeout on the call:
+`keep.sync().pipe(Effect.timeout("2 minutes"))`. A 401 refreshes the OAuth token
+and retries, up to two times.
+
+### Time and randomness
+
+Ids and timestamps of nodes that `Keep` creates come from Effect's `Clock` and
+`Random` services, so they are deterministic under `TestClock`. A node constructed
+directly (`new Node.Note()`) uses the system clock unless it is given an `env`.
+
+### The HTTP client
+
+The library only asks for an `HttpClient`, so any of Effect's work:
+`FetchHttpClient.layer`, or `NodeHttpClient.layerUndici` and
+`NodeHttpClient.layerNodeHttp` from `@effect/platform-node`.
+
+Google's auth endpoint is known to be sensitive to how the TLS connection is made,
+which is why gpsoauth configures its connections with care. If the auth request
+fails with fetch for an account that works in Python, try giving the session a
+client based on `node:https`:
+
+```ts
+import { NodeHttpClient } from "@effect/platform-node"
+
+const AuthLive = KeepAuth.KeepAuth.layer({ email, masterToken }).pipe(
+  Layer.provide(NodeHttpClient.layerNodeHttp)
+)
+const KeepLive = Keep.Keep.layer.pipe(
+  Layer.provide(AuthLive),
+  Layer.provide(FetchHttpClient.layer)
+)
+```
+
+### Lower level services
+
+`Keep` is built from smaller services, which can be used on their own:
+
+- `KeepAuth.KeepAuth`: the session, with `authToken` and `refresh`.
+- `KeepApi.KeepApi`: the sync endpoint, `changes({ targetVersion, nodes, labels })`.
+- `MediaApi.MediaApi`: `get(blob)`.
+- `RemindersApi.RemindersApi`: `create`, `update`, `delete`, `list`, `history`. As
+  in gkeepapi these are experimental, and `Keep` does not use them.
+- `GpsOAuth.GpsOAuth`: `performMasterLogin`, `exchangeToken`, `performOAuth`.
+
+## Coming from gkeepapi
+
+Names are the same in camelCase, and the modules are namespaces.
+
+| Python | TypeScript |
+| --- | --- |
+| `keep = gkeepapi.Keep()` | `const keep = yield* Keep.Keep` |
+| `keep.authenticate(email, master_token)` | `Keep.Keep.layerMasterToken({ email, masterToken })` |
+| `keep.authenticate(..., state=state)` | `yield* keep.restore(state)` |
+| `keep.sync()`, `keep.sync(resync=True)` | `yield* keep.sync()`, `yield* keep.sync({ resync: true })` |
+| `keep.dump()`, `keep.restore(state)` | `yield* keep.dump`, `yield* keep.restore(state)` |
+| `keep.get(id)` | `yield* keep.get(id)`, an `Option` |
+| `keep.all()`, `keep.labels()` | `yield* keep.all`, `yield* keep.labels` |
+| `keep.find(query=..., labels=...)` | `yield* keep.find({ query, labels })` |
+| `keep.createNote(title, text)` | `yield* keep.createNote(title, text)` |
+| `keep.createList(title, items)` | `yield* keep.createList(title, items)` |
+| `keep.createLabel(name)` | `yield* keep.createLabel(name)` |
+| `keep.findLabel(name)` | `yield* keep.findLabel(name)`, an `Option` |
+| `keep.findLabel(name, create=True)` | `yield* keep.findOrCreateLabel(name)` |
+| `keep.getMediaLink(blob)` | `yield* keep.getMediaLink(blob)` |
+| `keep.getMasterToken()` | `(yield* KeepAuth.KeepAuth).masterToken` |
+| `gkeepapi.node.ColorValue.Red` | `Node.ColorValue.Red` |
+| `note.new` | `note.isNew` |
+| `len(note.labels)` | `note.labels.length` |
+| `glist.sort_items(key, reverse)` | `list.sortItems(order)`, with an `Order<ListItem>` |
+| `gkeepapi.exception.SyncException` | `Errors.ResyncRequiredError` and friends |
+
+Things that deliberately work differently:
+
+- **Annotations it does not know are kept.** gkeepapi fails to load a note with an
+  annotation of an unknown kind. Here they are kept as they came and sent back
+  unchanged.
+- **Timestamps** are `DateTime.Utc` values, written with millisecond precision.
+  The microseconds Python writes are accepted when reading.
+- **`find` with a regular expression** searches with `String.prototype.search`, so
+  the flags and `lastIndex` of the expression do not make results vary.
+- **A failed sync keeps the changes.** If the request that carries local changes
+  fails, they are sent again by the next sync. In gkeepapi they are dropped.
+- **A response that fails to load** leaves no half attached nodes behind, so the
+  next sync starts clean.
+- **Collaborators survive a dump and restore.**
+- **`sync` is serialized**: concurrent calls run one after another.
+- **The device id** defaults to a hash of the email instead of the MAC address of
+  the machine, so it does not depend on where the code runs.
+- **Not ported**: `Keep.logout` (the session lives as long as its layer), the
+  `DEBUG` consistency checks, and the deprecated `Keep.login` and `Keep.resume`
+  names (their behaviour is in `KeepAuth`).
+
+## Development
+
+```sh
+pnpm install
+pnpm check    # typecheck
+pnpm test     # vitest
+pnpm build    # emit dist/
+```
+
+`test/fixtures` holds gkeepapi's sync fixtures, and `keep-00.python-dump.json`,
+which is the state Python gkeepapi 0.17.1 dumps after loading `keep-00.json`.
+
+## License
+
+MIT. gkeepapi is © Kai Zhong, gpsoauth is © Simon Weber, both under the MIT
+license. See [LICENSE](LICENSE).
