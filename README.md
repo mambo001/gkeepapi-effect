@@ -1,5 +1,6 @@
 # gkeepapi-effect
 
+[![npm](https://img.shields.io/npm/v/gkeepapi-effect)](https://www.npmjs.com/package/gkeepapi-effect)
 [![CI](https://github.com/mambo001/gkeepapi-effect/actions/workflows/ci.yml/badge.svg)](https://github.com/mambo001/gkeepapi-effect/actions/workflows/ci.yml)
 
 An unofficial Google Keep client for TypeScript, built on
@@ -45,17 +46,12 @@ and adding collaborators.
 
 ## Install
 
-Not on npm yet. From a checkout:
-
 ```sh
-git clone https://github.com/mambo001/gkeepapi-effect.git
-(cd gkeepapi-effect && pnpm install && pnpm build)
-
-# in your project
-pnpm add effect @effect/platform-node ./gkeepapi-effect
+pnpm add gkeepapi-effect effect @effect/platform-node
 ```
 
-Needs `effect` 4.2 or later. Tested on Node 22 and 24.
+Needs `effect` 4.2 or later. `@effect/platform-node` provides the HTTP client on
+Node. Tested on Node 22 and 24.
 
 ## Authenticating
 
