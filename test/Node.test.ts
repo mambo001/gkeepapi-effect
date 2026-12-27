@@ -1003,3 +1003,60 @@ describe("currentEnv", () => {
       assert.match(note.id, /^0\./)
     }))
 })
+
+// Fields gkeepapi never reads, or stores without looking at them, must not
+// fail a sync when they turn up in a shape the fixtures do not show.
+describe("lenient loading", () => {
+  const raw = {
+    kind: "notes#node",
+    id: "note",
+    type: "NOTE",
+    parentId: "root",
+    timestamps: { kind: "notes#timestamps", updated: "2020-02-27T04:14:18.261Z" },
+    nodeSettings: { newListItemPlacement: "BOTTOM", graveyardState: "COLLAPSED", checkedListItemsPolicy: "GRAVEYARD" },
+    annotationsGroup: { kind: "notes#annotationsGroup" }
+  }
+
+  it.effect("skips collaborators it cannot make sense of", () =>
+    Effect.gen(function*() {
+      const note = new Node.Note()
+      yield* note.load({
+        ...raw,
+        roleInfo: [
+          { email: "owner@example.com", role: "O", auxiliary_type: null },
+          { role: "X", auxiliary_type: "None" },
+          { email: "viewer@example.com", role: "VIEWER" },
+          { email: 7, role: "W" }
+        ],
+        // The server's own `collaborators` is not `roleInfo` shaped.
+        collaborators: { unexpected: true }
+      })
+      assert.deepStrictEqual(note.collaborators.all(), ["owner@example.com"])
+    }))
+
+  it.effect("reads the collaborators of a saved state, if they are in the shape it writes", () =>
+    Effect.gen(function*() {
+      const note = new Node.Note()
+      yield* note.load({ ...raw, collaborators: [{ email: "owner@example.com", role: "O", auxiliary_type: "None" }] })
+      assert.deepStrictEqual(note.collaborators.all(), ["owner@example.com"])
+
+      yield* note.load({ ...raw, collaborators: "nonsense" })
+      assert.deepStrictEqual(note.collaborators.all(), [])
+    }))
+
+  it.effect("accepts null text and titles, and anything as a kind or a label's deleted time", () =>
+    Effect.gen(function*() {
+      const note = new Node.Note()
+      yield* note.load({
+        ...raw,
+        title: null,
+        text: null,
+        timestamps: { ...raw.timestamps, kind: 1 },
+        annotationsGroup: { kind: null },
+        labelIds: [{ labelId: "a", deleted: null }, { labelId: "b", deleted: 0 }]
+      })
+      assert.strictEqual(note.title, "")
+      assert.strictEqual(note.text, "")
+      assert.strictEqual(note.labels.length, 2)
+    }))
+})

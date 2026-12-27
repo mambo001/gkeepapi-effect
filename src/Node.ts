@@ -115,6 +115,7 @@ const decodeAnnotationsGroup = makeDecoder(Wire.AnnotationsGroup, "NodeAnnotatio
 const decodeLabel = makeDecoder(Wire.Label, "Label")
 const decodeLabelRefs = makeDecoder(Wire.LabelRefs, "NodeLabels")
 const decodeRoleInfos = makeDecoder(Schema.Array(Wire.RoleInfo), "NodeCollaborators")
+const decodeSavedCollaborators = Schema.decodeUnknownOption(Schema.Array(Wire.RoleInfo))
 const decodeShareRequests = makeDecoder(Wire.ShareRequests, "NodeCollaborators")
 const decodeNode = makeDecoder(Wire.Node, "Node")
 const decodeTopLevelNode = makeDecoder(Wire.TopLevelNode, "TopLevelNode")
@@ -725,9 +726,9 @@ export class NodeCollaborators extends Element {
     const last = requests.at(-1)
     this._dirty = Predicate.isBoolean(last) ? last : false
     this._collaborators.clear()
-    for (const collaborator of collaborators) {
-      if (collaborator.email !== undefined && collaborator.role !== undefined) {
-        this._collaborators.set(collaborator.email, collaborator.role)
+    for (const { email, role } of collaborators) {
+      if (Predicate.isString(email) && (role === RoleValue.Owner || role === RoleValue.User)) {
+        this._collaborators.set(email, role)
       }
     }
     for (const request of requests) {
@@ -1207,7 +1208,10 @@ export class TopLevelNode extends Node {
     this.labels.assign(raw.labelIds ?? [])
     // gkeepapi reads `roleInfo` but writes `collaborators`, which loses the
     // collaborators of a restored state. Fall back to what `save` wrote.
-    this.collaborators.assign(raw.roleInfo ?? raw.collaborators ?? [], raw.shareRequests ?? [])
+    this.collaborators.assign(
+      raw.roleInfo ?? Option.getOrElse(decodeSavedCollaborators(raw.collaborators), () => []),
+      raw.shareRequests ?? []
+    )
     this._moved = raw.moved !== undefined
   }
 

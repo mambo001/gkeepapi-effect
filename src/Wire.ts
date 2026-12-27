@@ -127,7 +127,7 @@ const NumberLike = Schema.Union([Schema.Number, Schema.String])
 
 export const Timestamps = Schema.Struct({
   _dirty: optional(Schema.Boolean),
-  kind: optional(Schema.String),
+  kind: optional(Schema.Unknown),
   created: optional(Timestamp),
   deleted: optional(Timestamp),
   trashed: optional(Timestamp),
@@ -203,7 +203,7 @@ export type AnnotationEncoded = typeof Annotation.Encoded
 
 export const AnnotationsGroup = Schema.Struct({
   _dirty: optional(Schema.Boolean),
-  kind: optional(Schema.String),
+  kind: optional(Schema.Unknown),
   annotations: optional(Schema.Array(Annotation))
 })
 export type AnnotationsGroup = typeof AnnotationsGroup.Type
@@ -221,7 +221,8 @@ export type LabelEncoded = typeof Label.Encoded
 
 export const LabelRef = Schema.Struct({
   labelId: Schema.String,
-  deleted: optional(Schema.String)
+  // Written, but never read.
+  deleted: optional(Schema.Unknown)
 })
 
 /**
@@ -232,10 +233,15 @@ export const LabelRefs = Schema.Array(Schema.Union([LabelRef, Schema.Boolean]))
 export type LabelRefs = typeof LabelRefs.Type
 export type LabelRefsEncoded = typeof LabelRefs.Encoded
 
+/**
+ * A collaborator. The fields are not validated here: an entry without an
+ * email or with a role this library does not know is skipped when loading,
+ * and should not fail the sync it arrives in.
+ */
 export const RoleInfo = Schema.Struct({
-  email: optional(Schema.String),
-  role: optional(Schema.Enum(RoleValue)),
-  auxiliary_type: optional(Schema.String)
+  email: optional(Schema.Unknown),
+  role: optional(Schema.Unknown),
+  auxiliary_type: optional(Schema.Unknown)
 })
 export type RoleInfo = typeof RoleInfo.Type
 
@@ -251,7 +257,7 @@ export type ShareRequestsEncoded = typeof ShareRequests.Encoded
 
 const blobFields = {
   _dirty: optional(Schema.Boolean),
-  kind: optional(Schema.String),
+  kind: optional(Schema.Unknown),
   type: Schema.Enum(BlobType),
   blob_id: nullish(Schema.String),
   media_id: nullish(Schema.String),
@@ -312,7 +318,7 @@ const nodeFields = {
   parentId: Schema.NullOr(Schema.String),
   sortValue: optional(NumberLike),
   baseVersion: optional(NumberLike),
-  text: optional(Schema.String),
+  text: nullish(Schema.String),
   serverId: optional(Schema.String),
   timestamps: Timestamps,
   nodeSettings: Settings,
@@ -330,11 +336,12 @@ export const TopLevelNode = Schema.Struct({
   color: optional(Schema.Enum(ColorValue)),
   isArchived: optional(Schema.Boolean),
   isPinned: optional(Schema.Boolean),
-  title: optional(Schema.String),
+  title: nullish(Schema.String),
   labelIds: optional(LabelRefs),
-  // The server sends `roleInfo`; `save` writes `collaborators`.
+  // The server sends `roleInfo`; `save` writes `collaborators`, which is only
+  // read back from a restored state, and leniently.
   roleInfo: optional(Schema.Array(RoleInfo)),
-  collaborators: optional(Schema.Array(RoleInfo)),
+  collaborators: optional(Schema.Unknown),
   shareRequests: optional(ShareRequests),
   moved: optional(Schema.Unknown)
 })
