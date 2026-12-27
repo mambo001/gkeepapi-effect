@@ -43,11 +43,14 @@ mocked HTTP client, using gkeepapi's own fixtures. It also checks the port again
 Python gkeepapi itself: after the same series of edits, both send the same sync
 request and dump the same state.
 
-It has not been run against a real account yet. Against Google's servers, the only
-thing tried is a login with a made up token, which is refused as it should be and
-comes back as a `LoginError`. That shows the request and the parsing of the answer
-work, not that a valid token is accepted. See [The HTTP client](#the-http-client)
-for what can get in the way of that.
+Reading has been tried against a real account (432 notes, a full sync in 12
+parts): authenticating with a master token, a full and an incremental sync, a
+restore of a dumped state, and a media link. The responses of that sync, run
+through Python gkeepapi, give the same state as the port's. Nothing was dirty
+after loading, so a sync that follows sends nothing.
+
+Not tried against a real account yet: sending changes, exchanging a browser login
+for a master token, and the reminders client.
 
 ## Install
 
@@ -250,12 +253,11 @@ answer "403 Bad Authentication". Of Effect's clients on Node 24:
 | `FetchHttpClient.layer` (fetch) | `http/1.1` |
 | `NodeHttpClient.layerUndici` | `http/1.1`, `h2` |
 
-So on Node, use `NodeHttpClient.layerNodeHttp`, as the examples do: it is the one
-that connects as gpsoauth does. Whether Google still refuses the others is not
-something this project has been able to check, and at least one other JavaScript
-client, gkeepapi-node, makes these requests with fetch. On a runtime without
-`node:https`, fetch is what there is. If a master token that works in Python is refused with `BadAuthentication`,
-the client is the first thing to suspect.
+The examples use `NodeHttpClient.layerNodeHttp`, the one that connects as gpsoauth
+does. In a test with a real account in December 2026, Google accepted a master
+token over fetch as well, so ALPN is not refused across the board. If a master
+token that works in Python is refused with `BadAuthentication`, the client is
+still the first thing to suspect.
 
 Only the auth requests are affected. To use a different client for the rest:
 
