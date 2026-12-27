@@ -61,8 +61,12 @@ The package is not on npm. Add it from a checkout or from git, next to `effect`
 (4.2 or later) and, on Node, `@effect/platform-node` for the HTTP client:
 
 ```sh
+git clone https://github.com/mambo001/gkeepapi-effect.git
+(cd gkeepapi-effect && pnpm install && pnpm build)
+
+# in your project
 pnpm add effect @effect/platform-node
-pnpm add /path/to/gkeepapi-effect   # after running `pnpm build` in it
+pnpm add ./gkeepapi-effect
 ```
 
 Nothing in the library itself is specific to Node: it needs an Effect `HttpClient`
