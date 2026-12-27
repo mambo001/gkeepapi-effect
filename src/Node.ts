@@ -162,6 +162,16 @@ export abstract class Element {
     return this._dirty
   }
 
+  /**
+   * Marks this element as changed without altering it, so that it is sent
+   * again. `Keep.sync` uses it when a request with this element's changes fails.
+   *
+   * @internal
+   */
+  markDirty(): void {
+    this._dirty = true
+  }
+
   protected saveDirty(clean: boolean): DirtyFlag {
     if (clean) {
       this._dirty = false
