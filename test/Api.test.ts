@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest"
 import { DateTime, Effect, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
+import packageJson from "../package.json" with { type: "json" }
+import { USER_AGENT } from "../src/internal/api.ts"
 import { KeepApi } from "../src/KeepApi.ts"
 import { MediaApi } from "../src/MediaApi.ts"
 import * as Node from "../src/Node.ts"
@@ -19,6 +21,13 @@ const setup = (handler: (request: RecordedRequest, index: number) => Response) =
   )
   return { requests: http.requests, auth: auth.state, layer }
 }
+
+describe("the User-Agent", () => {
+  // The version is written out in the source. A release must not forget it.
+  it("carries the version of the package", () => {
+    assert.strictEqual(USER_AGENT, `x-gkeepapi-effect/${packageJson.version}`)
+  })
+})
 
 describe("KeepApi", () => {
   it.effect("posts the changes with the request header the Android app sends", () => {

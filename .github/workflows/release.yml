@@ -1,0 +1,36 @@
+name: Release
+
+# Publishes to npm when a version tag is pushed:
+#
+#   npm version patch   # or minor, major: bumps package.json and tags
+#   git push --follow-tags
+#
+# It authenticates with npm's trusted publishing, so there is no token to keep.
+# That is set up once, in the package's settings on npmjs.com (Trusted
+# publishing: GitHub Actions, this repository, workflow release.yml).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - name: Check that the tag is the package version
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm test
+      - run: npm publish

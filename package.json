@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "An unofficial Google Keep API client for TypeScript, built on Effect. A port of the Python gkeepapi library.",
   "type": "module",
+  "sideEffects": false,
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -49,7 +50,11 @@
     "test": "vitest run",
     "example": "node examples/resume.ts",
     "example:master-token": "node examples/master-token.ts",
-    "e2e": "node e2e/live.ts"
+    "e2e": "node e2e/live.ts",
+    "prepublishOnly": "pnpm build"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "packageManager": "pnpm@10.18.0",
   "peerDependencies": {
