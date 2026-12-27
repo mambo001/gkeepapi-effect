@@ -39,8 +39,9 @@ Effect.runPromise(program.pipe(Effect.provide(KeepLive)))
 The public API of gkeepapi is ported: the node model, sync, the state cache,
 labels, media links and the reminders client. The few exceptions are listed under
 [Coming from gkeepapi](#coming-from-gkeepapi). The test suite covers it against a
-mocked HTTP client, using gkeepapi's own fixtures, and checks that this library
-writes the same state as Python gkeepapi does for them.
+mocked HTTP client, using gkeepapi's own fixtures. It also checks the port against
+Python gkeepapi itself: after the same series of edits, both send the same sync
+request and dump the same state.
 
 It has not been run against a real account yet. The one thing verified against
 Google's servers is that the auth request goes through and a rejected login comes
@@ -325,8 +326,17 @@ pnpm test     # vitest
 pnpm build    # emit dist/
 ```
 
-`test/fixtures` holds gkeepapi's sync fixtures, and `keep-00.python-dump.json`,
-which is the state Python gkeepapi 0.17.1 dumps after loading `keep-00.json`.
+`test/fixtures` holds gkeepapi's sync fixtures, and two files produced by running
+them through Python gkeepapi 0.17.1: the state it dumps after loading
+`keep-00.json`, and the request it sends after a scripted series of edits. The
+tests make the port do the same and compare. `test/fixtures/python` has the
+scripts that produce the two files from a checkout of gkeepapi:
+
+```sh
+cd test/fixtures/python
+python3 -I -B dump.py /path/to/gkeepapi/src ../keep-00.json > ../keep-00.python-dump.json
+python3 -I -B changes.py /path/to/gkeepapi/src ../keep-00.json > ../keep-00.python-changes.json
+```
 
 ## License
 

@@ -6,3 +6,4 @@ dist/
 !.env.example
 # Cached Keep state written by the examples
 *.keep-state.json
+__pycache__/
