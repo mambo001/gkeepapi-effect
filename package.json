@@ -33,7 +33,8 @@
     "check": "tsc -p tsconfig.json",
     "test": "vitest run",
     "example": "node examples/resume.ts",
-    "example:master-token": "node examples/master-token.ts"
+    "example:master-token": "node examples/master-token.ts",
+    "e2e": "node e2e/live.ts"
   },
   "packageManager": "pnpm@10.18.0",
   "peerDependencies": {

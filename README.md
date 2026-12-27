@@ -43,14 +43,17 @@ mocked HTTP client, using gkeepapi's own fixtures. It also checks the port again
 Python gkeepapi itself: after the same series of edits, both send the same sync
 request and dump the same state.
 
-Reading has been tried against a real account (432 notes, a full sync in 12
-parts): authenticating with a master token, a full and an incremental sync, a
-restore of a dumped state, and a media link. The responses of that sync, run
-through Python gkeepapi, give the same state as the port's. Nothing was dirty
-after loading, so a sync that follows sends nothing.
+It has been run end to end against a real account (432 notes, a full sync in 12
+parts), with `pnpm e2e`: authenticating with a master token, full and incremental
+syncs, creating and changing notes and lists, list items (checking, indenting,
+adding, deleting), labels, the trash, deleting, a restore of a dumped state with
+unsynced changes, a media link, and the refresh of an expired token. Every change
+was read back by a second client. The responses of a full sync of that account,
+run through Python gkeepapi, give the same state as the port's.
 
-Not tried against a real account yet: sending changes, exchanging a browser login
-for a master token, and the reminders client.
+Not tried against a real account: exchanging a browser login for a master token,
+and adding collaborators (which would send someone an email). The reminders
+client cannot be: see [What the server does](#what-the-server-does).
 
 ## Install
 
@@ -234,6 +237,26 @@ until they go through, as gkeepapi does. To bound that, put a timeout on the cal
 `keep.sync().pipe(Effect.timeout("2 minutes"))`. A 401 refreshes the OAuth token
 and retries, up to two times.
 
+### What the server does
+
+Things the end to end test showed about Google's side, in December 2026. They hold
+for gkeepapi as well.
+
+- **The last write wins, per note.** A client that sends a note it has an old copy
+  of overwrites the newer one whole. There is no merging, so sync before changing
+  a note that may have changed elsewhere.
+- **Writing any label stamps all of them.** The whole list of labels is sent when
+  one changes, and the server then sets the `updated` time of every label.
+- **A category set by a client is dropped.** `annotations.category` can be set,
+  but the server decides the category of a note itself.
+- **The reminders endpoint is gone.** It answers 404, so every call of
+  `RemindersApi` fails with an `ApiError` with that code. The client is ported for
+  completeness. Keep's reminders now live in Google Tasks.
+- **A version the server does not know** is answered with a request for a full
+  resync, which `sync` fails with as a `ResyncRequiredError`.
+- **The answer to a sent note is a partial copy of it**, with the server's own
+  timestamps. The complete note arrives with a later sync.
+
 ### Time and randomness
 
 Ids and timestamps of nodes that `Keep` creates come from Effect's `Clock` and
@@ -279,7 +302,8 @@ const KeepLive = Keep.Keep.layer.pipe(
 - `KeepApi.KeepApi`: the sync endpoint, `changes({ targetVersion, nodes, labels })`.
 - `MediaApi.MediaApi`: `get(blob)`.
 - `RemindersApi.RemindersApi`: `create`, `update`, `delete`, `list`, `history`. As
-  in gkeepapi these are experimental, and `Keep` does not use them.
+  in gkeepapi these are experimental, and `Keep` does not use them. Google has
+  retired the endpoint.
 - `GpsOAuth.GpsOAuth`: `performMasterLogin`, `exchangeToken`, `performOAuth`.
 
 ## Coming from gkeepapi
@@ -350,6 +374,13 @@ pnpm check    # typecheck
 pnpm test     # vitest
 pnpm build    # emit dist/
 ```
+
+`pnpm e2e` runs `e2e/live.ts` against a real account, with `GKEEP_EMAIL` and
+`GKEEP_MASTER_TOKEN` set. It writes to the account: it creates two notes and a
+label named "gkeepapi-effect e2e ...", changes them, and deletes them again, also
+when a step fails. A guard refuses any request that would send a note the test
+did not create, and at the end every note that was there before is compared with
+how it was. It prints the test's own notes and counts, never other notes.
 
 `test/fixtures` holds gkeepapi's sync fixtures, and two files produced by running
 them through Python gkeepapi 0.17.1: the state it dumps after loading
