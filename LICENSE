@@ -1,11 +1,8 @@
-The MIT License (MIT)
+MIT License
 
-Copyright 2026 Reuben Gorda
-
-This project is a TypeScript port of gkeepapi (https://github.com/kiwiz/gkeepapi),
-Copyright 2017 Kai Zhong, and of the parts of gpsoauth
-(https://github.com/simon-weber/gpsoauth) that gkeepapi depends on,
-Copyright (c) 2015 Simon Weber. Both are distributed under the MIT License.
+Copyright (c) 2026 Reuben Gorda
+Copyright (c) 2017 Kai Zhong (gkeepapi, https://github.com/kiwiz/gkeepapi)
+Copyright (c) 2015 Simon Weber (gpsoauth, https://github.com/simon-weber/gpsoauth)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
 this software and associated documentation files (the "Software"), to deal in
