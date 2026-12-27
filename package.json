@@ -1,0 +1,54 @@
+{
+  "name": "gkeepapi-effect",
+  "version": "0.1.0",
+  "description": "An unofficial Google Keep API client for TypeScript, built on Effect. A port of the Python gkeepapi library.",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "google-keep",
+    "keep",
+    "gkeepapi",
+    "effect"
+  ],
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./*": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "example": "node examples/resume.ts"
+  },
+  "packageManager": "pnpm@10.18.0",
+  "peerDependencies": {
+    "@effect/platform-node": "^4.2.2",
+    "effect": "^4.2.2"
+  },
+  "peerDependenciesMeta": {
+    "@effect/platform-node": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@effect/platform-node": "4.2.2",
+    "@effect/vitest": "4.2.2",
+    "@types/node": "^24.19.5",
+    "effect": "4.2.2",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
