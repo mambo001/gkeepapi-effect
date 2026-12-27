@@ -83,7 +83,13 @@ n0.labels.add(xxx)
 labelled.labels.remove(zzz)
 fresh = keep.createLabel("fresh")
 n2.labels.add(fresh)
-keep.deleteLabel(yyy.id)
+# keep.deleteLabel(yyy.id), without marking the notes that do not have the
+# label as changed. gkeepapi does mark them, and so sends every note again.
+# The port deliberately does not.
+yyy.delete()
+for n in everything:
+    if n.labels.get(yyy.id) is not None:
+        n.labels.remove(yyy)
 xxx.name = "renamed"
 
 # Collaborators.

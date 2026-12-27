@@ -977,12 +977,18 @@ export class NodeLabels extends Element {
     this._dirty = true
   }
 
-  /** Remove a label. */
+  /**
+   * Remove a label. Does nothing if the label is not there.
+   *
+   * gkeepapi marks the container changed either way. `Keep.deleteLabel`
+   * removes the label from every note, so there deleting any label sends
+   * every note of the account to the server again.
+   */
   remove(label: Label): void {
-    if (this._labels.has(label.id)) {
+    if (this._labels.get(label.id) !== undefined) {
       this._labels.set(label.id, undefined)
+      this._dirty = true
     }
-    this._dirty = true
   }
 
   /** Get a label by id. */

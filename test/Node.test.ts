@@ -1060,3 +1060,21 @@ describe("lenient loading", () => {
       assert.strictEqual(note.labels.length, 2)
     }))
 })
+
+describe("NodeLabels.remove", () => {
+  it("leaves a note alone when it does not have the label", () => {
+    const note = new Node.Note()
+    const attached = new Node.Label()
+    const other = new Node.Label()
+    note.labels.add(attached)
+    note.save()
+    assert.isFalse(note.dirty)
+
+    note.labels.remove(other)
+    assert.isFalse(note.dirty)
+
+    note.labels.remove(attached)
+    assert.isTrue(note.dirty)
+    assert.deepStrictEqual(note.labels.all(), [])
+  })
+})

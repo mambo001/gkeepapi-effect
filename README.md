@@ -333,6 +333,8 @@ Things that deliberately work differently:
   so nothing is sent back because of it.
 - **Fields gkeepapi never looks at** are not validated, and collaborator entries
   without an email or with an unknown role are skipped.
+- **Deleting a label only touches the notes that have it.** In gkeepapi it marks
+  every note changed, so the next sync sends the whole account.
 - **Collaborators survive a dump and restore.**
 - **The device id** defaults to a hash of the email instead of the MAC address of
   the machine, so it does not depend on where the code runs.

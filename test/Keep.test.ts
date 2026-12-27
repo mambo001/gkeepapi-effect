@@ -829,6 +829,27 @@ describe("Keep labels", () => {
   })
 })
 
+describe("Keep.deleteLabel", () => {
+  it.effect("only changes the notes that have the label", () => {
+    const { layer, requests } = respondWith(keep00)
+    return Effect.gen(function*() {
+      yield* TestClock.setTime(1_700_000_000_000)
+      const keep = yield* Keep
+      yield* keep.sync()
+      const zzz = Option.getOrThrow(yield* keep.findLabel("zzz"))
+      const labelled = (yield* keep.all).filter((node) => node.labels.get(zzz.id) !== undefined)
+      assert.strictEqual(labelled.length, 1)
+
+      yield* keep.deleteLabel(zzz.id)
+      yield* keep.sync()
+
+      // One of 39 notes is sent, not all of them.
+      assert.deepStrictEqual(requests[1]!.json.nodes.map((raw: any) => raw.id), [labelled[0]!.id])
+      assert.strictEqual(requests[1]!.json.userInfo.labels.length, 3)
+    }).pipe(Effect.provide(layer))
+  })
+})
+
 describe("Keep state", () => {
   it.effect("dumps the same state as Python gkeepapi does", () => {
     const { layer } = respondWith(keep00)
