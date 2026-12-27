@@ -6,8 +6,8 @@ An unofficial client for the Google Keep API, written in TypeScript on top of
 [gpsoauth](https://github.com/simon-weber/gpsoauth) it needs to authenticate.
 
 ```ts
+import { NodeHttpClient } from "@effect/platform-node"
 import { Effect, Layer, Redacted } from "effect"
-import { FetchHttpClient } from "effect/http"
 import { Keep, Node } from "gkeepapi-effect"
 
 const program = Effect.gen(function*() {
@@ -24,7 +24,7 @@ const program = Effect.gen(function*() {
 const KeepLive = Keep.Keep.layerMasterToken({
   email: "you@gmail.com",
   masterToken: Redacted.make("aas_et/...")
-}).pipe(Layer.provide(FetchHttpClient.layer))
+}).pipe(Layer.provide(NodeHttpClient.layerNodeHttp))
 
 Effect.runPromise(program.pipe(Effect.provide(KeepLive)))
 ```
@@ -43,22 +43,24 @@ mocked HTTP client, using gkeepapi's own fixtures. It also checks the port again
 Python gkeepapi itself: after the same series of edits, both send the same sync
 request and dump the same state.
 
-It has not been run against a real account yet. The one thing verified against
-Google's servers is that the auth request goes through and a rejected login comes
-back as a `LoginError`.
+It has not been run against a real account yet. Against Google's servers, the only
+thing tried is a login with a made up token, which is refused as it should be and
+comes back as a `LoginError`. That shows the request and the parsing of the answer
+work, not that a valid token is accepted. See [The HTTP client](#the-http-client)
+for what can get in the way of that.
 
 ## Install
 
 The package is not on npm. Add it from a checkout or from git, next to `effect`
-(4.2 or later):
+(4.2 or later) and, on Node, `@effect/platform-node` for the HTTP client:
 
 ```sh
-pnpm add effect
+pnpm add effect @effect/platform-node
 pnpm add /path/to/gkeepapi-effect   # after running `pnpm build` in it
 ```
 
-Nothing in it is specific to Node: it needs an Effect `HttpClient` and WebCrypto,
-so Bun and Deno should work as well. Only Node (24) is tested.
+Nothing in the library itself is specific to Node: it needs an Effect `HttpClient`
+and WebCrypto, so Bun and Deno should work as well. Only Node (24) is tested.
 
 ## Authenticating
 
@@ -237,18 +239,27 @@ directly (`new Node.Note()`) uses the system clock unless it is given an `env`.
 
 ### The HTTP client
 
-The library only asks for an `HttpClient`, so any of Effect's work:
-`FetchHttpClient.layer`, or `NodeHttpClient.layerUndici` and
-`NodeHttpClient.layerNodeHttp` from `@effect/platform-node`.
+The library only asks for an `HttpClient`, and which one it gets matters for
+authenticating. Google's auth endpoint is sensitive to how the TLS connection is
+made. gpsoauth turns off ALPN for it, with the comment that ALPN makes Google
+answer "403 Bad Authentication". Of Effect's clients on Node 24:
 
-Google's auth endpoint is known to be sensitive to how the TLS connection is made,
-which is why gpsoauth configures its connections with care. If the auth request
-fails with fetch for an account that works in Python, try giving the session a
-client based on `node:https`:
+| Client | Offers ALPN |
+| --- | --- |
+| `NodeHttpClient.layerNodeHttp` (`node:https`) | no |
+| `FetchHttpClient.layer` (fetch) | `http/1.1` |
+| `NodeHttpClient.layerUndici` | `http/1.1`, `h2` |
+
+So on Node, use `NodeHttpClient.layerNodeHttp`, as the examples do: it is the one
+that connects as gpsoauth does. Whether Google still refuses the others is not
+something this project has been able to check, and at least one other JavaScript
+client, gkeepapi-node, makes these requests with fetch. On a runtime without
+`node:https`, fetch is what there is. If a master token that works in Python is refused with `BadAuthentication`,
+the client is the first thing to suspect.
+
+Only the auth requests are affected. To use a different client for the rest:
 
 ```ts
-import { NodeHttpClient } from "@effect/platform-node"
-
 const AuthLive = KeepAuth.KeepAuth.layer({ email, masterToken }).pipe(
   Layer.provide(NodeHttpClient.layerNodeHttp)
 )
@@ -306,11 +317,21 @@ Things that deliberately work differently:
 - **`find` with a regular expression** searches with `String.prototype.search`, so
   the flags and `lastIndex` of the expression do not make results vary.
 - **A failed sync keeps the changes.** If the request that carries local changes
-  fails, they are sent again by the next sync. In gkeepapi they are dropped.
-- **A response that fails to load** leaves no half attached nodes behind, so the
-  next sync starts clean.
+  fails or is interrupted, they are sent again by the next sync. In gkeepapi they
+  are dropped.
+- **`sync` does not block.** In Python nothing else happens during a sync. Here
+  other fibers keep running, so: syncs run one at a time, a note or label changed
+  while its previous state is being sent keeps the newer state for the next sync,
+  `dump` waits for a running sync, and a response is applied without interruption,
+  so a timeout on `sync` cannot leave it half applied.
+- **A response that fails to load** leaves no half attached nodes behind, and the
+  next sync repairs what it left undone.
+- **A node that arrives before its parent** waits for it. gkeepapi crashes.
+- **A note deleted on the server** is removed without marking its parent changed,
+  so nothing is sent back because of it.
+- **Fields gkeepapi never looks at** are not validated, and collaborator entries
+  without an email or with an unknown role are skipped.
 - **Collaborators survive a dump and restore.**
-- **`sync` is serialized**: concurrent calls run one after another.
 - **The device id** defaults to a hash of the email instead of the MAC address of
   the machine, so it does not depend on where the code runs.
 - **Not ported**: `Keep.logout` (the session lives as long as its layer), the

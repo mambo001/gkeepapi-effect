@@ -9,9 +9,8 @@
  * Set GKEEP_ADD_NOTE=1 to also create a note, which changes the account.
  * See examples/master-token.ts for how to get a master token.
  */
-import { NodeFileSystem, NodeRuntime } from "@effect/platform-node"
+import { NodeFileSystem, NodeHttpClient, NodeRuntime } from "@effect/platform-node"
 import { Config, Console, Effect, FileSystem, Layer } from "effect"
-import { FetchHttpClient } from "effect/http"
 import { Keep } from "../src/index.ts"
 
 const STATE_PATH = Config.String("GKEEP_STATE").pipe(Config.withDefault("default.keep-state.json"))
@@ -64,12 +63,14 @@ const program = Effect.gen(function*() {
   yield* save
 })
 
+// The client based on node:https connects the way gpsoauth does, without
+// ALPN, which Google's auth endpoint is said to insist on. See the README.
 const KeepLive = Keep.Keep.layerConfig(
   Config.all({
     email: Config.String("GKEEP_EMAIL"),
     masterToken: Config.Redacted("GKEEP_MASTER_TOKEN")
   })
-).pipe(Layer.provide(FetchHttpClient.layer))
+).pipe(Layer.provide(NodeHttpClient.layerNodeHttp))
 
 program.pipe(
   Effect.provide(Layer.mergeAll(KeepLive, NodeFileSystem.layer)),

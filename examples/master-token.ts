@@ -12,9 +12,8 @@
  * The master token that is printed gives full access to the Google account,
  * and it does not expire. Treat it as you would the password.
  */
-import { NodeRuntime } from "@effect/platform-node"
+import { NodeHttpClient, NodeRuntime } from "@effect/platform-node"
 import { Config, Console, Effect, Layer, Redacted } from "effect"
-import { FetchHttpClient } from "effect/http"
 import { GpsOAuth, KeepAuth } from "../src/index.ts"
 
 const program = Effect.gen(function*() {
@@ -26,6 +25,6 @@ const program = Effect.gen(function*() {
 })
 
 program.pipe(
-  Effect.provide(GpsOAuth.GpsOAuth.layer.pipe(Layer.provide(FetchHttpClient.layer))),
+  Effect.provide(GpsOAuth.GpsOAuth.layer.pipe(Layer.provide(NodeHttpClient.layerNodeHttp))),
   NodeRuntime.runMain
 )
